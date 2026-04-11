@@ -1,0 +1,230 @@
+import React, { useState, useEffect, useRef } from "react";
+import { base44 } from "@/api/base44Client";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { motion, AnimatePresence } from "framer-motion";
+import { MessageCircle, X, Send, Users, ChevronDown } from "lucide-react";
+
+export default function GroupChat({ profile }) {
+  const [open, setOpen] = useState(false);
+  const [classes, setClasses] = useState([]);
+  const [selectedClass, setSelectedClass] = useState(null);
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [unread, setUnread] = useState(0);
+  const [showClassPicker, setShowClassPicker] = useState(false);
+  const bottomRef = useRef(null);
+  const openRef = useRef(false);
+  const unsubRef = useRef(null);
+
+  const isTeacher = profile?.role === "teacher";
+
+  const loadedRef = useRef(false);
+
+  // Load user's classes — run only once per mount
+  useEffect(() => {
+    if (!profile?.user_email || loadedRef.current) return;
+    loadedRef.current = true;
+
+    async function loadClasses() {
+      let cls = [];
+      if (isTeacher) {
+        cls = await base44.entities.Classroom.filter({ teacher_email: profile.user_email });
+      } else {
+        const all = await base44.entities.Classroom.list();
+        cls = all.filter(c => (c.student_emails || []).includes(profile.user_email));
+      }
+      setClasses(cls);
+      if (cls.length > 0) setSelectedClass(cls[0]);
+    }
+    loadClasses();
+  }, [profile?.user_email]);
+
+  // Load messages when class changes
+  useEffect(() => {
+    if (!selectedClass) return;
+    setMessages([]);
+
+    // Unsubscribe from previous
+    if (unsubRef.current) unsubRef.current();
+
+    base44.entities.ChatMessage.filter({ classroom_id: selectedClass.id }, "-created_date", 60).then(msgs => {
+      setMessages(msgs.reverse());
+    });
+
+    const unsub = base44.entities.ChatMessage.subscribe((event) => {
+      if (event.data?.classroom_id !== selectedClass.id) return;
+      if (event.type === "create") {
+        setMessages(prev => {
+          if (prev.find(m => m.id === event.id)) return prev;
+          if (!openRef.current) setUnread(u => u + 1);
+          return [...prev, event.data];
+        });
+      }
+    });
+    unsubRef.current = unsub;
+
+    return () => unsub();
+  }, [selectedClass]);
+
+  useEffect(() => {
+    openRef.current = open;
+    if (open) {
+      setUnread(0);
+      setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (open) bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  const sendMessage = async () => {
+    if (!input.trim() || sending || !selectedClass) return;
+    setSending(true);
+    const text = input.trim();
+    setInput("");
+    await base44.entities.ChatMessage.create({
+      classroom_id: selectedClass.id,
+      sender_email: profile.user_email,
+      sender_name: profile.full_name || profile.user_email.split("@")[0],
+      message: text,
+    });
+    setSending(false);
+  };
+
+  const handleKey = (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+  };
+
+  const isMe = (msg) => msg.sender_email === profile.user_email;
+  const formatTime = (dateStr) => {
+    if (!dateStr) return "";
+    return new Date(dateStr).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  };
+
+  // Don't show if no classes
+  if (classes.length === 0) return null;
+
+  return (
+    <div className="fixed bottom-6 right-6 z-50">
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            initial={{ opacity: 0, y: 20, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 20, scale: 0.95 }}
+            transition={{ duration: 0.2 }}
+            className="mb-3 w-80 h-[460px] bg-card border rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between px-4 py-3 border-b bg-primary text-primary-foreground rounded-t-2xl">
+              <div className="flex-1 min-w-0">
+                {classes.length === 1 ? (
+                  <div className="flex items-center gap-2">
+                    <Users className="w-4 h-4 flex-shrink-0" />
+                    <span className="font-bold text-sm truncate">{selectedClass?.class_name}</span>
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => setShowClassPicker(v => !v)}
+                    className="flex items-center gap-2 w-full hover:opacity-80 transition-opacity"
+                  >
+                    <Users className="w-4 h-4 flex-shrink-0" />
+                    <span className="font-bold text-sm truncate flex-1 text-left">{selectedClass?.class_name}</span>
+                    <ChevronDown className={`w-3 h-3 flex-shrink-0 transition-transform ${showClassPicker ? "rotate-180" : ""}`} />
+                  </button>
+                )}
+              </div>
+              <button onClick={() => setOpen(false)} className="opacity-70 hover:opacity-100 transition-opacity ml-2">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Class Picker Dropdown */}
+            {showClassPicker && (
+              <div className="border-b bg-background">
+                {classes.map(c => (
+                  <button
+                    key={c.id}
+                    onClick={() => { setSelectedClass(c); setShowClassPicker(false); }}
+                    className={`w-full px-4 py-2.5 text-left text-sm flex items-center gap-2 hover:bg-secondary transition-colors ${
+                      selectedClass?.id === c.id ? "text-primary font-semibold bg-primary/5" : "text-foreground"
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    {c.class_name}
+                    <span className="text-xs text-muted-foreground ml-auto">{c.student_emails?.length || 0} students</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Messages */}
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {messages.length === 0 && (
+                <div className="text-center text-muted-foreground text-xs mt-8 px-4">
+                  No messages yet in <strong>{selectedClass?.class_name}</strong>. Start the conversation! 👋
+                </div>
+              )}
+              {messages.map(msg => (
+                <div key={msg.id} className={`flex flex-col ${isMe(msg) ? "items-end" : "items-start"}`}>
+                  {!isMe(msg) && (
+                    <span className="text-xs text-muted-foreground mb-0.5 ml-1">
+                      {msg.sender_name || msg.sender_email.split("@")[0]}
+                    </span>
+                  )}
+                  <div className={`max-w-[80%] px-3 py-2 rounded-2xl text-sm leading-snug ${
+                    isMe(msg)
+                      ? "bg-primary text-primary-foreground rounded-br-sm"
+                      : "bg-secondary text-foreground rounded-bl-sm"
+                  }`}>
+                    {msg.message}
+                  </div>
+                  <span className="text-[10px] text-muted-foreground mt-0.5 mx-1">
+                    {formatTime(msg.created_date)}
+                  </span>
+                </div>
+              ))}
+              <div ref={bottomRef} />
+            </div>
+
+            {/* Input */}
+            <div className="p-3 border-t flex gap-2">
+              <Input
+                value={input}
+                onChange={e => setInput(e.target.value)}
+                onKeyDown={handleKey}
+                placeholder="Type a message..."
+                className="flex-1 rounded-xl text-sm h-9"
+                maxLength={500}
+              />
+              <Button
+                size="icon"
+                className="h-9 w-9 rounded-xl flex-shrink-0"
+                onClick={sendMessage}
+                disabled={!input.trim() || sending}
+              >
+                <Send className="w-4 h-4" />
+              </Button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Toggle button */}
+      <button
+        onClick={() => setOpen(v => !v)}
+        className="w-14 h-14 bg-primary text-primary-foreground rounded-full shadow-lg flex items-center justify-center hover:scale-105 transition-transform relative"
+      >
+        <MessageCircle className="w-6 h-6" />
+        {unread > 0 && !open && (
+          <span className="absolute -top-1 -right-1 w-5 h-5 bg-destructive text-destructive-foreground text-xs font-bold rounded-full flex items-center justify-center">
+            {unread > 9 ? "9+" : unread}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+}
